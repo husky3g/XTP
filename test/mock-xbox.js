@@ -68,7 +68,7 @@ function start({ root = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-xbox-')), po
             s.on('end', () => f.end(() => say('226 Transfer complete')));
           });
         }
-        case 'RETR': { const v = virt(arg); if (!stat(v)?.isFile()) return say('550 No such file'); return data(s => { fs.createReadStream(real(v)).pipe(s); s.on('finish', () => say('226 Transfer complete')); }); }
+        case 'RETR': { const v = virt(arg); if (!stat(v)?.isFile()) return say('550 No such file'); return data(s => { if (state.stallRetr) return s.write(Buffer.alloc(5000)); if (state.dropNextRetr && stat(v).size > 1e5) { state.dropNextRetr--; s.write(Buffer.alloc(5000, 9), () => { s.destroy(); sock.destroy(); }); return; } fs.createReadStream(real(v)).pipe(s); s.on('finish', () => say('226 Transfer complete')); }); }
         case 'SIZE': { const s = stat(virt(arg)); return say(s ? `213 ${s.size}` : '550 No such file'); }
         case 'MKD': { const v = virt(arg); if (!legal(v)) return say('553 Illegal FATX name'); try { fs.mkdirSync(real(v)); return say('257 Created'); } catch { return say('550 Cannot create'); } }
         case 'RMD': try { fs.rmdirSync(real(virt(arg))); return say('250 Removed'); } catch { return say('550 Cannot remove'); }

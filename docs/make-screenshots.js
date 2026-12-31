@@ -24,6 +24,12 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   for (const d of ['Backups', 'Covers', 'Homebrew', 'Skins', 'XTP Music', 'XTP Saves']) fs.mkdirSync(path.join(pc, d), { recursive: true });
   file(path.join(pc, 'Circuit Nomads', 'media', 'tracks.bin'), 60e6); fs.writeFileSync(path.join(pc, 'Circuit Nomads', 'default.xbe'), makeXbe('Circuit Nomads'));
   file(path.join(pc, 'skin-pack.zip'), 3.4e6); file(path.join(pc, 'readme.txt'), 2100);
+  const G = path.join(pc, 'Games'), X = path.join(pc, 'Emulators'), xbe = (d, t) => { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'default.xbe'), makeXbe(t)); };
+  for (const t of ['Circuit Nomads', 'Deep Hollow', 'Puck Society', 'Moth Garden']) xbe(path.join(E, 'Games', t), t);
+  for (const t of ['Tin Harbour', 'Circuit Nomads', 'Glass Orchard']) xbe(path.join(G, t), t);
+  for (const [t, r] of [['Pocket Player', 'gbaroms'], ['Sixteen', 'roms'], ['Tile Engine', 'roms']]) { xbe(path.join(E, 'Emulators', t), t); fs.mkdirSync(path.join(E, 'Emulators', t, r)); }
+  for (const [n, z] of [['Lantern Quest (homebrew).sfc', 524288], ['Orbit Garden (homebrew).sfc', 1048576], ['Test Pattern.sfc', 262144]]) file(path.join(E, 'Emulators/Sixteen/roms', n), z);
+  xbe(path.join(X, 'Vector Box'), 'Vector Box'); xbe(path.join(X, 'Sixteen'), 'Sixteen');
   const U = path.join(E, 'UDATA'), S = path.join(pc, 'XTP Saves'), M = path.join(pc, 'XTP Music');
   [['58545001', 'Circuit Nomads', [['Career, 42 percent', 0xF9A0], ['Garage backup', 0x07FF], ['Ghost laps', 0xFD20]]], ['58545002', 'Deep Hollow', [['Chapter 3: The Lift', 0x7BEF], ['Autosave', 0x4A1F]]], ['58545003', 'Puck Society', [['Season two', 0x26DF]]]]
     .forEach(([id, t, l]) => l.forEach(([n, c], i) => makeSave(U, id, t, '0000000000A' + i, n, c)));
@@ -31,7 +37,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   makeMusic(path.join(E, 'TDATA/fffe0000/music'), [['Night Drive', [['Low Beams', 201000], ['Exit 14', 187000], ['Toll Road', 243000], ['Wet Asphalt', 222000], ['Home by Four', 301000]]], ['Skate Session', [['Kickturn', 154000], ['Grip Tape', 178000]]]]);
   const wav = (p, s, hz) => { const f = path.join(M, p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, makeWav(s, hz)); };
   wav('Copper Kites/Long Way Down/01 Harbour.wav', 14, 300); wav('Copper Kites/Long Way Down/02 Signal Fires.wav', 19, 350); wav('Copper Kites/Long Way Down/03 Last Ferry.wav', 11, 400); wav('Nell Varga/Paper Moons/01 Lantern.wav', 16, 420); wav('Nell Varga/Paper Moons/02 Tidewater.wav', 12, 220);
-  fs.mkdirSync(path.join(work, 'profile'), { recursive: true }); fs.writeFileSync(path.join(work, 'profile', 'settings.json'), JSON.stringify({ savesDir: S, musicDir: M, localDir: pc }));
+  fs.mkdirSync(path.join(work, 'profile'), { recursive: true }); fs.writeFileSync(path.join(work, 'profile', 'settings.json'), JSON.stringify({ savesDir: S, musicDir: M, localDir: pc, gamesDir: G, emulatorsDir: X }));
 
   const realFetch = globalThis.fetch; globalThis.fetch = (url, o) => String(url).startsWith('https://api.github.com/') ? Promise.resolve(Response.json({})) : realFetch(url, o); // no update notice in the pictures
   require('../src/main'); await app.whenReady();
@@ -53,5 +59,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await until(`document.querySelectorAll('.job.done').length === 2`);
   await js(`$('tab-saves').click()`); await until(`xboxSaves.loaded && pcSaves.loaded`); await sleep(6500); await shot('saves');
   await js(`$('tab-music').click()`); await until(`xboxMusic.loaded && pcMusic.loaded`); await sleep(6500); await shot('music');
+  await js(`$('tab-games').click()`); await until(`shelves.games.xbox.items.length && shelves.games.pc.items.length`); await sleep(1500); await shot('games');
+  await js(`$('tab-emulators').click()`); await until(`shelves.emulators.xbox.items.length === 3 && shelves.emulators.pc.items.length`); await js(`[...document.querySelectorAll('#emulators-xbox .tile')].find(t => t.textContent.includes('Sixteen')).click()`); await until('romPane.items.length === 3'); await sleep(1500); await shot('emulators');
   app.exit(0);
 })().catch(e => { console.error(e); app.exit(1); });

@@ -128,5 +128,5 @@ module.exports = function createSaves({ remote, host, dir, queue, send, log, tmp
     }
   }
 
-  return { load, toPc, toXbox, inspect, importLocal, remove, localPath: (t, s) => { checkIds(t, s); return path.join(dir(), t, s); }, close: () => { clearTimeout(timer); watcher?.close(); } };
+  return { toImage, load, toPc, toXbox, inspect, importLocal, remove, localPath: (t, s) => { checkIds(t, s); return path.join(dir(), t, s); }, close: () => { clearTimeout(timer); watcher?.close(); } };
 };

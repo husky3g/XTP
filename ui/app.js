@@ -16,11 +16,11 @@ let settings, connected = null, drives = [], api;
 function toast(text, bad) { const t = el('div', { className: bad ? 'bad' : '' }, text); $('toasts').append(t); setTimeout(() => t.remove(), bad ? 8000 : 4000); }
 const attempt = async fn => { try { return await fn(); } catch (e) { toast(e.message, true); return undefined; } };
 
-function ask({ title, body = [], ok, danger, onOpen }) {
+function ask({ title, body = [], ok, cancel = 'Cancel', danger, onOpen }) {
   return new Promise(res => {
     const d = $('dialog');
     const form = el('form', { method: 'dialog' }, el('h2', {}, title), ...body,
-      el('div', { className: 'actions' }, el('button', { type: 'button', onclick: () => d.close('') }, 'Cancel'), el('button', { className: danger ? 'danger' : 'primary', value: 'ok' }, ok)));
+      el('div', { className: 'actions' }, el('button', { type: 'button', onclick: () => d.close('') }, cancel), el('button', { className: danger ? 'danger' : 'primary', value: 'ok' }, ok)));
     d.replaceChildren(form); d.returnValue = '';
     d.onclose = () => res(d.returnValue === 'ok');
     d.showModal(); onOpen?.(form);
@@ -36,6 +36,7 @@ function tabs(ids) {
   for (const id of ids) $('tab-' + id).onclick = () => {
     for (const x of ids) { $(x).hidden = x !== id; $('tab-' + x).setAttribute('aria-selected', x === id); }
     if (id === 'store') loadStore();
+    openLibrary(id);
     if (id === 'music') { if (!pcMusic.loaded) pcMusic.load(); if (!xboxMusic.loaded) xboxMusic.load(); }
     if (id === 'saves') { if (!pcSaves.loaded) pcSaves.load(); if (!xboxSaves.loaded) xboxSaves.load(); }
   };
@@ -148,14 +149,15 @@ class Pane {
 for (const t of ['dragover', 'drop']) addEventListener(t, e => e.preventDefault());
 
 xtp.on('dropfail', names => toast(`${names.slice(0, 3).join(', ')} could not be read. If you dragged from an archive, extract it to a folder first and drag from there.`, true));
-async function sendPaths(paths) {
+async function sendPaths(paths, to = remote) {
   if (!paths.length) return;
   if (!connected) return toast('Connect to an Xbox first', true);
-  if (remote.path === '/') return toast('Open a drive on the Xbox first', true);
-  const names = new Set(remote.items.map(i => i.name.toLowerCase()));
+  if (to !== remote && !to.path) return toast('Choose the ROMs folder first', true);
+  if (to.path === '/') return toast('Open a drive on the Xbox first', true);
+  const names = new Set(to.items.map(i => i.name.toLowerCase()));
   const clash = paths.map(p => p.split(/[\\/]/).pop()).filter(n => names.has(n.toLowerCase()));
-  if (clash.length && !await ask({ title: 'Replace files on the Xbox?', ok: 'Replace', body: [el('p', {}, `${remote.path} already has ${clash.slice(0, 4).join(', ')}${clash.length > 4 ? ` and ${clash.length - 4} more` : ''}. Files with the same name will be replaced.`)] })) return;
-  attempt(() => xtp.upload(paths, remote.path));
+  if (clash.length && !await ask({ title: 'Replace files on the Xbox?', ok: 'Replace', body: [el('p', {}, `${to.path} already has ${clash.slice(0, 4).join(', ')}${clash.length > 4 ? ` and ${clash.length - 4} more` : ''}. Files with the same name will be replaced.`)] })) return;
+  attempt(() => xtp.upload(paths, to.path));
 }
 
 const local = new Pane('local', 'This PC', {
@@ -184,7 +186,7 @@ const remote = new Pane('remote', 'Xbox', {
     if (clash.length && !await ask({ title: 'Replace files on this PC?', ok: 'Replace', body: [el('p', {}, `${local.path} already has ${clash.slice(0, 4).map(c => c.name).join(', ')}. Files with the same name will be replaced.`)] })) return;
     attempt(() => xtp.download(remote.path, items.map(({ name, dir, size }) => ({ name, dir, size })), local.path));
   },
-  dropFiles: sendPaths,
+  dropFiles: p => sendPaths(p),
   remove: async s => {
     if (!s.length || remote.path === '/') return;
     const body = [el('p', {}, `${s.length === 1 ? s[0].name : `${s.length} items`} will be deleted from ${remote.path}. This cannot be undone.`)];
@@ -235,7 +237,7 @@ function setConnected(host, banner) {
   $('status').className = host ? 'on' : ''; $('go').textContent = host ? 'Disconnect' : 'Connect';
   if (!host) { remote.items = []; remote.path = ''; remote.parent = null; remote.input.value = ''; drives = []; remote.draw(); drawDrives(); }
   local.mark(); drawConsoles();
-  xboxSaves.titles = []; xboxSaves.sel.clear(); xboxSaves.loaded = false; xboxSaves.last = ''; xboxSaves.draw(); pcSaves.mark(); xboxMusic.reset(); pcMusic.mark(); drawSync();
+  xboxSaves.titles = []; xboxSaves.sel.clear(); xboxSaves.loaded = false; xboxSaves.last = ''; xboxSaves.draw(); pcSaves.mark(); xboxMusic.reset(); pcMusic.mark(); drawSync(); resetLibrary();
 }
 async function connect() {
   $('go').disabled = true; $('status').className = ''; $('status').textContent = `Connecting to ${$('host').value}`;
@@ -255,25 +257,26 @@ $('connect').onsubmit = async e => {
 };
 
 // ---- destinations, games ----
-function defaultDir(folder) {
+const DEST = { games: 'gameDir', homebrew: 'homebrewDir', emulators: 'emulatorDir' };
+function defaultDir(kind) {
   const want = settings.drive.toUpperCase(), name = d => d.replace(':', '').toUpperCase();
   const d = drives.find(x => name(x) === want) || drives.find(x => name(x) === 'E') || drives[0] || 'E';
-  return `/${d}/${folder}`;
+  return `/${d}/${settings[DEST[kind]]}`;
 }
 function remember(dir, key) {
   const [d, ...rest] = dir.split('/').filter(Boolean);
   if (rest.length) { settings.drive = d.replace(':', ''); settings[key] = rest.join('/'); xtp.settings({ drive: settings.drive, [key]: settings[key] }); }
 }
 // A list of the folders found on the console, with a box for any other path.
-async function destination(kind, size = 0) {
+async function destination(kind, size = 0, prefer) {
   const folders = connected ? await attempt(() => xtp.folders()) || [] : [];
-  const usual = defaultDir(kind === 'games' ? settings.gameDir : settings.appDir), same = p => p.toLowerCase() === usual.toLowerCase();
+  const usual = prefer || defaultDir(kind), same = p => p.toLowerCase() === usual.toLowerCase();
   const pick = folders.find(f => f.exists && same(f.path)) || folders.find(f => f.exists && f.kind === kind && f.path[1] === usual[1]) || folders.find(f => f.exists && f.kind === kind) || folders.find(f => same(f.path));
-  const other = el('input', { value: usual, spellcheck: false, 'aria-label': 'Folder path on the Xbox' }), note = el('p', { className: 'hint' });
-  const label = f => `${f.path}${f.exists ? '' : ', new folder'}${f.free != null ? ` (${fmt(f.free)} free)` : ''}`;
+  const other = el('input', { value: xpath(usual), spellcheck: false, 'aria-label': 'Folder path on the Xbox' }), note = el('p', { className: 'hint' });
+  const label = f => `${xpath(f.path)}${f.exists ? '' : ', new folder'}${f.free != null ? ` (${fmt(f.free)} free)` : ''}`;
   const rank = f => (f.kind === kind ? 0 : 2) + (f.exists ? 0 : 1);
   const sel = el('select', { onchange: () => update() }, ...[...folders].sort((a, b) => rank(a) - rank(b)).map(f => el('option', { value: f.path }, label(f))), el('option', { value: '' }, 'Another folder'));
-  sel.value = pick ? pick.path : '';
+  sel.value = pick && (!prefer || same(pick.path)) ? pick.path : '';
   const update = () => {
     other.hidden = !!sel.value;
     const f = folders.find(x => x.path === sel.value);
@@ -283,24 +286,29 @@ async function destination(kind, size = 0) {
   update();
   return { nodes: [el('label', {}, 'Save in', sel, other), note], value: () => tidyDir(sel.value || other.value), resize: n => { size = n; update(); } };
 }
-const tidyDir = v => '/' + v.split('/').map(s => s.trim()).filter(Boolean).join('/');
+// Accepts "E:\Games" as well as "/E/Games", and uses the drive's name as this Xbox lists it.
+const tidyDir = v => { const p = v.split(/[\\/]/).map(s => s.trim()).filter(Boolean), d = (p[0] || '').replace(':', '').toUpperCase(); if (p.length) p[0] = drives.find(x => x.replace(':', '').toUpperCase() === d) || d; return '/' + p.join('/'); };
 
-$('sendgame').onclick = async () => {
+$('donate').onclick = () => attempt(() => xtp.donate());
+
+async function sendGameFile() {
   if (!connected) return toast('Connect to an Xbox first', true);
   let kind = '';
   const pick = k => el('button', { type: 'button', onclick: () => { kind = k; $('dialog').close('ok'); } }, k === 'image' ? 'Disc image' : 'Extracted folder');
   const d = ask({ title: 'Send game to Xbox', ok: 'Disc image', body: [el('p', {}, 'Choose a dump of a disc you own. Files inside a disc image are sent straight to the Xbox, with no unpacking on this PC.'), pick('folder')] });
   if (!await d) return;
   for (const p of await attempt(() => xtp.pickGame(kind || 'image')) || []) await offerGame(p);
-};
-async function offerGame(p) {
+}
+async function offerGame(p, where) {
   const g = await attempt(() => xtp.inspectGame(p));
   if (!g) return;
-  const dest = await destination('games', g.size), folder = el('input', { value: g.folder, maxLength: 42, required: true, spellcheck: false });
+  const dest = await destination('games', g.size, where), folder = el('input', { value: g.folder, maxLength: 42, required: true, spellcheck: false });
   const body = [el('p', { className: 'hint' }, `${g.count} files, ${fmt(g.size)}${g.titleId ? `, title ID ${g.titleId}` : ''}`), ...dest.nodes, el('label', {}, 'Folder name', folder)];
   if (g.renamed) body.push(el('p', { className: 'hint' }, `${g.renamed} names are too long for the Xbox drive and will be shortened. The game may not find those files.`));
   if (!await ask({ title: g.title, ok: 'Send to Xbox', body })) return;
   const to = dest.value(); remember(to, 'gameDir');
+  const clash = await attempt(() => xtp.libraryTaken(to, [{ type: g.kind, name: g.folder, title: g.title, as: folder.value }]));
+  if (!clash || (clash.length && !await askReplace('the Xbox', clash))) return;
   attempt(() => xtp.sendGame(p, to, folder.value));
 }
 
@@ -330,16 +338,22 @@ async function showApp(a) {
   if (chosen !== a.id) return;
   if (!vs?.length) return d.replaceChildren(...head, el('p', {}, 'No downloads are listed for this app.'));
   const sel = el('select', { onchange: () => info() }, ...vs.map((v, i) => el('option', { value: i }, `${v.version} (${fmt(v.size)})`)));
-  const dest = await destination(a.category === 'Games' ? 'games' : 'apps');
+  const dest = await destination(a.category === 'Emulators' ? 'emulators' : 'homebrew');
   if (chosen !== a.id) return;
   const notes = el('p', { className: 'hint' }), info = () => { const v = vs[sel.value]; dest.resize(v.size); notes.textContent = `${v.date ? `Released ${v.date}. ` : ''}${v.changelog} Installs to a folder named ${v.folder}.`; };
   const go = el('button', { className: 'primary', onclick: async () => {
     if (!connected) return toast('Connect to an Xbox first', true);
-    const to = dest.value(); remember(to, a.category === 'Games' ? 'gameDir' : 'appDir');
+    const to = dest.value(); remember(to, DEST[a.category === 'Emulators' ? 'emulators' : 'homebrew']);
     if (await attempt(async () => { await xtp.storeInstall(a.name, vs[sel.value], to); return true; })) toast(`${a.name} added to transfers`);
   } }, 'Install on Xbox');
+  const kind = a.category === 'Emulators' ? 'emulators' : 'homebrew', keep = el('button', { id: 'savetopc', onclick: async () => {
+    const pc = shelves[kind].pc; if (!pc.loaded) await pc.load();
+    if (!pc.dir && !await pc.choose()) return;
+    const v = vs[sel.value], have = pc.items.some(i => pcName(i.path).toLowerCase() === v.folder.toLowerCase()); if (have && !await askReplace('this PC', [v.folder])) return;
+    if (await attempt(async () => { await xtp.storeSave(a.name, v, kind); return true; })) toast(`${a.name} added to transfers`);
+  } }, 'Save to PC');
   const body = [...head, el('img', { alt: `${a.name} screenshot`, src: `${api}/api/Screenshot/${encodeURIComponent(a.id)}?width=576&height=408`, onerror: e => e.target.remove() }),
-    el('label', {}, 'Version', sel), ...dest.nodes, go, notes, el('p', {}, a.description || '')];
+    el('label', {}, 'Version', sel), ...dest.nodes, go, keep, notes, el('p', {}, a.description || '')];
   if (a.category === 'Firmware') body.splice(body.indexOf(go), 0, el('p', {}, 'XTP only copies these files. Flashing a BIOS is done on the Xbox, and a bad flash can stop it from starting.'));
   d.replaceChildren(...body); info();
 }
@@ -356,7 +370,7 @@ function drawJob(j) {
     jobs.set(j.id, n); $('queue').append(n.row);
   }
   const live = j.state === 'active', can = live || j.state === 'queued', again = ['failed', 'cancelled'].includes(j.state);
-  n.row.className = `job ${j.state}`; n.name.textContent = j.name; n.target.textContent = `${j.type === 'download' ? 'From Xbox to' : 'To'} ${j.target}`;
+  n.row.className = `job ${j.state}`; n.name.textContent = j.name; n.target.textContent = `${['download', 'backup'].includes(j.type) ? 'From Xbox to' : 'To'} ${j.target}`;
   n.file.textContent = live && j.current ? `${j.current} (${Math.min(j.index + 1, j.count)} of ${j.count})` : j.count ? `${j.count} ${j.count === 1 ? 'file' : 'files'}` : '';
   n.bar.value = j.total ? j.done / j.total : j.state === 'done' ? 1 : 0;
   n.state.textContent = live ? [j.phase || 'Starting', j.total && `${fmt(j.done)} of ${fmt(j.total)}`, j.speed && `${fmt(j.speed)}/s`, j.speed && j.total && left((j.total - j.done) / j.speed)].filter(Boolean).join(', ')
@@ -376,8 +390,8 @@ xtp.on('queue', list => {
 xtp.on('finished', j => {
   if (j.state === 'failed') toast(`${j.name} failed. ${j.error}`, true);
   if (j.state === 'done') {
-    if (j.type === 'download') { if (local.path) local.open(local.path); }
-    else { if (!['upload', 'save', 'music'].includes(j.type)) toast(`${j.name} is on your Xbox in ${j.target}`); if (connected && remote.path && j.target.startsWith(remote.path)) remote.open(remote.path); }
+    if (['download', 'backup', 'copy'].includes(j.type)) { if (local.path) local.open(local.path); }
+    else { if (!['upload', 'save', 'music'].includes(j.type)) toast(`${j.name} is on your Xbox in ${xpath(j.target)}`); if (connected && remote.path && j.target.startsWith(remote.path)) remote.open(remote.path); }
   }
 });
 $('clear').onclick = () => xtp.queueClear();
@@ -388,13 +402,14 @@ xtp.on('log', l => {
   if (end) box.scrollTop = box.scrollHeight;
 });
 
-tabs(['files', 'saves', 'music', 'store']); tabs(['queue', 'log']);
+tabs(['files', 'games', 'emulators', 'homebrew', 'saves', 'music', 'store']); tabs(['queue', 'log']);
 addEventListener('DOMContentLoaded', async () => { // once the other scripts have loaded
   const s = await xtp.init(); settings = s.settings; api = s.storeApi;
   $('version').textContent = `XTP ${s.version}`; if (s.updated) toast(`XTP was updated to ${s.version}`);
   if (s.updateFailed) toast('XTP could not replace its own file, so the old version was kept. Close any other XTP windows and try again.', true);
   if (settings.updateCheck) lookForUpdate(true);
   if (settings.sites[0]) { const x = settings.sites[0]; $('host').value = x.host; $('port').value = x.port; $('user').value = x.user; $('pass').value = x.pass; }
+  for (const k in shelves) shelves[k].xbox.where = settings[`${k}Place`] || '';
   drawConsoles(); local.open(s.home); rescan();
   // Keep looking until a console turns up, so one switched on later appears by itself.
   setInterval(() => { if (!connected && !$('rescan').disabled && !found.some(f => f.kind === 'xbox')) rescan(); }, 60000);

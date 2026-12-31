@@ -47,7 +47,7 @@ class SaveShelf {
       if (gone) toast(`${gone} ${gone === 1 ? 'save is' : 'saves are'} no longer ${place}`);
     }
     this.sel = new Set([...this.sel].filter(k => keys.has(k)));
-    this.draw();
+    this.draw(); for (const s of [shelves.games.xbox, shelves.games.pc]) if (s.items.length) s.draw(); // games borrow pictures from saves
   }
 
   pic(src, cls) { return src ? el('img', { className: cls, src, alt: '', draggable: false }) : el('span', { className: `${cls} blank` }); }

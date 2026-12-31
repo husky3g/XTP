@@ -1,8 +1,8 @@
 'use strict';
-// Finds folders on the console where games and apps live: well-known names, plus
+// Finds folders on the console where games, emulators and apps live: well-known names, plus
 // any top-level folder whose subfolders hold a default.xbe.
 const GAMES = /^(xbox\s?)?games?(\s?\d+)?$/i;
-const APPS = /^(apps?|applications?|homebrew|emulators?|emus?)$/i;
+const APPS = /^(apps?|applications?)$/i, HOMEBREW = /^homebrews?$/i, EMULATORS = /^(emulators?|emus?)$/i;
 const SYSTEM = /^(udata|tdata|cache|backups?|saves|screenshots)$/i;
 const DATA_DRIVE = /^[E-W]:?$/i; // C holds the system, X to Z are scratch space
 
@@ -22,14 +22,16 @@ async function findFolders(client) {
     try { tops = (await client.list(base, true)).filter(x => x.dir && !SYSTEM.test(x.name)); }
     catch (e) { if (client.closed) throw e; continue; } // a drive that is listed but not fitted
     for (const t of tops) {
-      let kind = GAMES.test(t.name) ? 'games' : APPS.test(t.name) ? 'apps' : null;
+      let kind = GAMES.test(t.name) ? 'games' : HOMEBREW.test(t.name) ? 'homebrew' : EMULATORS.test(t.name) ? 'emulators' : APPS.test(t.name) ? 'apps' : null;
       if (!kind) {
         const path = `${base}/${t.name}`, subs = (await client.list(path, true).catch(() => [])).filter(x => x.dir).slice(0, 3);
         for (const s of subs) if ((await client.list(`${path}/${s.name}`, true).catch(() => [])).some(f => /^default\.xbe$/i.test(f.name))) { kind = 'other'; break; }
       }
       if (kind) out.push({ path: `${base}/${t.name}`, kind, free, exists: true });
     }
-    if (!out.some(f => f.kind === 'games' && f.path.startsWith(base + '/'))) out.push({ path: `${base}/Games`, kind: 'games', free, exists: false });
+    // The usual places are offered on every drive, even before they exist.
+    for (const [kind, name] of [['games', 'Games'], ['homebrew', 'Homebrew'], ['emulators', 'Emulators']])
+      if (!out.some(f => f.kind === kind && f.path.startsWith(base + '/'))) out.push({ path: `${base}/${name}`, kind, free, exists: false });
   }
   return out;
 }

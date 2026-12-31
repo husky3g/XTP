@@ -7,10 +7,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { start, makeXbe, makeXiso, makeSave, makeWav, makeMusic } = require('./mock-xbox');
+const { openXiso } = require('../src/xiso');
 
 const out = process.argv[2] || path.join(os.tmpdir(), 'xtp-shots');
+const part = process.argv[3] || 'all'; // 'main' or 'library' runs one half
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'xtp-ui-'));
 app.setPath('userData', path.join(work, 'profile')); // leaves real settings alone
+for (const s of ['disable-backgrounding-occluded-windows', 'disable-renderer-backgrounding', 'disable-background-timer-throttling']) app.commandLine.appendSwitch(s); // halves run side by side cover each other
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`); if (!ok) failed++; };
@@ -33,6 +36,7 @@ const check = (name, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`); if
   const xm = path.join(srv.root, 'E/TDATA/fffe0000/music'), wav = (d, n, hz) => { fs.mkdirSync(path.join(pcMusic, d), { recursive: true }); fs.writeFileSync(path.join(pcMusic, d, n), makeWav(2, hz)); };
   makeMusic(xm, [['Night Drive', [['Low Beams', 201000], ['Exit 14', 187000], ['Toll Road', 243000], ['Wet Asphalt', 222000], ['Cassette Hiss', 95000], ['Off Ramp', 260000], ['Home by Four', 301000]]], ['Skate Session', [['Kickturn', 154000], ['Grip Tape', 178000]]]]);
   wav('Garage Demos', '01 - First Take.wav', 330); wav('Garage Demos', '02 - Second Take.wav', 440); wav('Quiet Hours', '01 - Window Light.wav', 220);
+  let link = ''; shell.openExternal = async u => { link = u; };
   let opened = ''; shell.openPath = async p => { opened = p; return ''; };
   const realFetch = globalThis.fetch; // an invented release, so the update check needs no network
   globalThis.fetch = (url, o) => String(url).startsWith('https://api.github.com/') ? Promise.resolve(Response.json({ tag_name: 'v99.0.0', body: '## New in 99\n\n- **Something** new\n\n## Download\n\nhidden', assets: [{ name: 'XTP.exe', size: 111e6, digest: 'sha256:' + '0'.repeat(64), browser_download_url: 'https://github.com/husky3g/XTP/releases/download/v99.0.0/XTP.exe' }] })) : realFetch(url, o);
@@ -61,12 +65,15 @@ const check = (name, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`); if
   await js(`$('sendgame').click()`); await sleep(200);
   await js(`document.querySelector('#dialog .primary').click()`);
   check('reads the game title from the image', await until(`document.querySelector('#dialog h2')?.textContent === 'Demo Disc'`));
-  check('offers the folders on each drive', await js(`[...document.querySelectorAll('#dialog option')].map(o => o.value).join()`) === '/E/Games,/F/Games,/E/Apps,');
+  check('offers the folders on each drive', await js(`[...document.querySelectorAll('#dialog option')].map(o => o.value).join()`) === '/E/Games,/F/Games,/E/Apps,/E/Homebrew,/E/Emulators,/F/Homebrew,/F/Emulators,');
   await js(`(() => { const s = document.querySelector('#dialog select'); s.value = '/F/Games'; s.onchange?.(); s.dispatchEvent(new Event('change')); })()`);
   await shot('3-send-game');
   await js(`document.querySelector('#dialog .primary').click()`);
   check('streams a disc image to the console', await until(`document.querySelectorAll('.job.done').length === 3`) && fs.statSync(path.join(srv.root, 'F/Games/Demo Disc/media/intro.bin')).size === 3_000_000);
 
+  await js(`$('donate').click()`); await sleep(200); check('Donate opens the PayPal page in the browser', link === 'https://www.paypal.com/donate/?hosted_button_id=C8MKC6UF4QZE2');
+  check('sidebar footer fits', await js(`[...$('about').children].every(b => b.getBoundingClientRect().right <= document.querySelector('aside').getBoundingClientRect().right)`));
+  if (part !== 'library') {
   await js(`$('tab-saves').click()`);
   check('connected console is not called busy', await js(`$('consoles').querySelector('.on').innerText.includes('Connected')`));
   check('shows saves from both sides', await until(`xboxSaves.loaded && xboxSaves.all().length === 6 && pcSaves.all().length === 1`));
@@ -128,10 +135,65 @@ const check = (name, ok) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${name}`); if
   await js(`$('search').value=''; $('search').oninput()`); await sleep(3500);
   await shot('4-store');
   await js(`document.querySelector('#detail .primary').click()`);
-  check('installs a store app', await until(`document.querySelectorAll('.job.done').length === ${jobs + 1}`, 60000) && fs.existsSync(path.join(srv.root, 'F/Games/2H4Ux/default.xbe')));
+  check('installs a store app', await until(`document.querySelectorAll('.job.done').length === ${jobs + 1}`, 60000) && fs.existsSync(path.join(srv.root, 'F/Homebrew/2H4Ux/default.xbe')));
+  const apps = path.join(work, 'PC Homebrew'); fs.mkdirSync(apps); dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [apps] }); await js(`$('savetopc').click()`);
+  check('saves a store app to the PC', await until(`shelves.homebrew.pc.items.some(i => i.title === '2H4Ux')`, 60000) && fs.existsSync(path.join(apps, '2H4Ux/default.xbe')));
+  await js(`$('tab-homebrew').click()`); check('shows installed homebrew', await until(`shelves.homebrew.xbox.items.some(i => i.path === '/F/Homebrew/2H4Ux')`)); await shot('27-homebrew');
   await js(`$('tab-log').click(); $('tab-files').click()`); await js(`remote.open('/E/Games')`); await shot('5-log');
 
+  }
+  if (part !== 'main') {
+  // Backing up discs: two in one run, with the first still in the drive when the second is asked for.
+  const discDir = path.join(srv.root, 'D'), insert = (title, id) => { fs.rmSync(discDir, { recursive: true, force: true }); fs.mkdirSync(path.join(discDir, 'media'), { recursive: true }); fs.writeFileSync(path.join(discDir, 'default.xbe'), makeXbe(title, id)); fs.writeFileSync(path.join(discDir, 'media', 'a.bin'), Buffer.alloc(500_000, id & 255)); };
+  const isoDir = path.join(work, 'Backups'); fs.mkdirSync(isoDir); let offered = ''; dialog.showSaveDialog = async (_w, o) => { offered = path.basename(o.defaultPath); return { canceled: false, filePath: path.join(isoDir, offered) }; };
+  const press = n => js(`document.querySelector('#dialog .actions button:${n}').click()`), asks = t => until(`$('dialog').open && document.querySelector('#dialog h2').textContent === ${JSON.stringify(t)}`);
+  await js(`$('backup').click()`); check('explains the disc backup', await asks('Back up a game disc')); await shot('16-backup'); await js(`document.querySelector('#dialog input').click()`); await press('last-child');
+  check('says when there is no disc', await asks('The disc could not be read')); await shot('17-no-disc');
+  insert('Circuit Nomads: Night', 0x58545001); await press('last-child');
+  check('asks for the next disc', await asks('Insert the next disc') && await js(`document.activeElement.textContent`) === 'Read disc'); await shot('18-next-disc');
+  check('names the backup after the game', offered === 'Circuit Nomads - Night.iso' && (await openXiso(path.join(isoDir, offered))).files.length === 2);
+  await press('last-child'); check('notices the disc was not changed', await asks('Circuit Nomads: Night is already backed up')); await shot('19-same-disc');
+  insert('Deep Hollow', 0x58545002); await press('last-child');
+  check('backs up the second disc', await until(`$('dialog').open && $('dialog').innerText.includes('2 discs backed up so far')`) && fs.readdirSync(isoDir).sort().join() === 'Circuit Nomads - Night.iso,Deep Hollow.iso');
+  await press('first-child'); check('finishes the batch', await until(`batch === null && !$('dialog').open && !$('backup').disabled`)); await js(`$('tab-queue').click()`); await shot('20-backed-up');
+
+  // Games and emulators.
+  const pcGames = path.join(work, 'PC Games'), emus = path.join(work, 'PC Emus'), mk = (p, d = 'x') => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, d); }, X = p => path.join(srv.root, p);
+  mk(path.join(pcGames, 'Tin Harbour', 'default.xbe'), makeXbe('Tin Harbour')); fs.copyFileSync(iso, path.join(pcGames, 'demo.iso')); mk(path.join(pcGames, 'Moth Garden', 'default.xbe'), makeXbe('Moth Garden'));
+  mk(X('F/Games/Circuit Nomads/default.xbe'), makeXbe('Circuit Nomads')); mk(X('F/Games/Circuit Nomads/a.bin'), Buffer.alloc(9000)); mk(X('E/Games/Deep Hollow/default.xbe')); mk(X('F/Games/Half Copied/a.bin'));
+  mk(X('F/Emulators/NestopiaX/default.xbe')); mk(X('F/Emulators/NestopiaX/roms/Placeholder.txt')); fs.mkdirSync(X('F/Emulators/NestopiaX/media')); mk(X('F/Emulators/XboyAdvance/default.xbe')); mk(X('F/Emulators/XboyAdvance/gbaroms/homebrew demo.gba')); mk(X('F/Emulators/Odd One/run.xbe')); fs.mkdirSync(X('F/Emulators/Odd One/things'));
+  mk(path.join(emus, 'ZsnexBox', 'default.xbe')); mk(path.join(emus, 'ZsnexBox', 'roms', 'a.txt')); const rom = path.join(work, 'My Homebrew.nes'); mk(rom);
+  const pickMenu = async t => { check('menu offers ' + t, await until(`!$('menu').hidden && [...$('menu').children].some(b => b.textContent === ${JSON.stringify(t)} && !b.disabled)`)); await js(`[...$('menu').children].find(b => b.textContent === ${JSON.stringify(t)}).click()`); };
+  const right = (s, title) => js(`(() => { const s = ${s}; const i = s.items.find(i => i.title === ${JSON.stringify(title)}); s.sel = new Set([i.path]); s.mark(); s.menu(400, 200); })()`);
+  await js(`$('tab-games').click()`); check('lists the games on every drive', await until(`shelves.games.xbox.loaded && ['Circuit Nomads', 'Deep Hollow', 'Demo Disc', 'Half Copied'].every(t => shelves.games.xbox.items.some(i => i.title === t)) && shelves.games.xbox.items.find(i => i.title === 'Half Copied').broken`));
+  check('asks for a PC folder first', await js(`$('games-pc').innerText.includes('Choose the folder where you keep your games')`)); await shot('21-games-empty');
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [pcGames] }); await js(`$('choose-games').click()`); check('shows the games in the chosen folder', await until(`shelves.games.pc.items.map(i => i.title).join() === 'Demo Disc,Moth Garden,Tin Harbour'`));
+  check('borrows a picture from the saves', await until(`document.querySelectorAll('#games-xbox img').length >= 2`)); await right('shelves.games.pc', 'Tin Harbour'); await until(`!$('menu').hidden`); await shot('22-games');
+  await pickMenu('Send to F:\\Games'); check('sends a game to the folder picked from the menu', await until(`shelves.games.xbox.items.some(i => i.path === '/F/Games/Tin Harbour')`) && fs.existsSync(X('F/Games/Tin Harbour/default.xbe')));
+  await right('shelves.games.pc', 'Tin Harbour'); await pickMenu('Send to F:\\Games'); check('asks before replacing a game', await asks('Replace files on the Xbox?')); await press('first-child');
+  await right('shelves.games.xbox', 'Circuit Nomads'); await pickMenu('Copy to PC as a disc image (.iso)'); check('turns an Xbox game into an image', await until(`shelves.games.pc.items.some(i => i.type === 'image' && i.title === 'Circuit Nomads')`) && fs.existsSync(path.join(pcGames, 'Circuit Nomads.iso')));
+  await js(`(() => { const s = shelves.games.xbox; s.sel = new Set(['/E/Games/Deep Hollow']); s.mark(); s.copy.click(); })()`); check('asks how to copy when dragging', await asks('Copy Deep Hollow to this PC')); await shot('23-copy-as'); await press('last-child');
+  check('copies a game folder to the PC', await until(`shelves.games.pc.items.some(i => i.title === 'Deep Hollow')`));
+  await js(`(() => { const s = shelves.games.xbox; s.place.value = '/E/Games'; s.pickPlace(); })()`); check('shows only the chosen Xbox folder', await until(`shelves.games.xbox.loaded && shelves.games.xbox.items.every(i => i.dir === '/E/Games')`)); await js(`(() => { const s = shelves.games.xbox; s.place.value = ''; s.pickPlace(); })()`);
+  await js(`void shelves.games.xbox.receive([${JSON.stringify(path.join(pcGames, 'Moth Garden'))}])`); check('a dropped game asks which drive', await asks('Moth Garden')); await shot('24-send-where'); await press('first-child');
+  // Real drag events, from a tile to the other side.
+  const drag = (from, to) => js(`(() => { const d = new DataTransfer(), a = ${from}, b = ${to}, ev = t => new DragEvent(t, { dataTransfer: d, bubbles: true, cancelable: true }); a.dispatchEvent(ev('dragstart')); const ok = !b.dispatchEvent(ev('dragover')); if (ok) b.dispatchEvent(ev('drop')); return ok; })()`);
+  await until(`shelves.games.xbox.loaded && shelves.games.xbox.items.some(i => i.title === 'Circuit Nomads')`); const tileOf = (s, t) => `[...document.querySelectorAll('#${s} .tile')].find(t => t.textContent.includes('${t}'))`;
+  check('the PC side accepts a dragged Xbox game', await drag(tileOf('games-xbox', 'Circuit Nomads'), `$('games-pc')`)); check('and asks folder or image', await asks('Copy Circuit Nomads to this PC')); await press('first-child'); await sleep(200);
+  await drag(tileOf('games-xbox', 'Circuit Nomads'), `$('games-xbox')`); await sleep(300); check('dropping an Xbox game on its own side does nothing', await js(`!$('dialog').open && !$('games-xbox').classList.contains('drop')`));
+  await js(`$('tab-emulators').click()`); check('lists emulators', await until(`shelves.emulators.xbox.items.map(i => i.title).join() === 'NestopiaX,Odd One,XboyAdvance'`));
+  await right('shelves.emulators.xbox', 'XboyAdvance'); await pickMenu('View ROMs'); check('shows the ROMs folder', await until(`romPane.path === '/F/Emulators/XboyAdvance/gbaroms' && romPane.items[0]?.name === 'homebrew demo.gba'`));
+  await js(`[...document.querySelectorAll('#emulators-xbox .tile')].find(t => t.textContent.includes('NestopiaX')).click()`); check('follows the chosen emulator', await until(`romPane.path === '/F/Emulators/NestopiaX/roms'`));
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [rom] }); await js(`$('addroms').click()`); check('adds a ROM', await until(`romPane.items.some(i => i.name === 'My Homebrew.nes')`) && fs.existsSync(X('F/Emulators/NestopiaX/roms/My Homebrew.nes')));
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [emus] }); await js(`$('choose-emulators').click()`); await until(`shelves.emulators.pc.items.length === 1`); await shot('25-emulators');
+  await right('shelves.emulators.pc', 'ZsnexBox'); await pickMenu('Send to F:\\Emulators'); check('installs an emulator', await until(`shelves.emulators.xbox.items.some(i => i.title === 'ZsnexBox')`) && fs.existsSync(X('F/Emulators/ZsnexBox/roms/a.txt')));
+  await js(`[...document.querySelectorAll('#emulators-xbox .tile')].find(t => t.textContent.includes('Odd One')).click()`); check('asks when no ROMs folder is recognised', await until(`$('roms').innerText.includes('did not recognise')`));
+  await js(`romSelect.value = '/F/Emulators/Odd One/things'; romSelect.onchange?.(); romSelect.dispatchEvent(new Event('change'))`); check('remembers a chosen ROMs folder', await until(`romPane.path === '/F/Emulators/Odd One/things'`));
+  await js(`(() => { const s = shelves.emulators.xbox; s.sel = new Set(['/F/Emulators/Odd One']); s.mark(); s.del.click(); })()`); await sleep(200); await js(`document.querySelector('#dialog .danger').click()`); check('deletes an emulator', await until(`!shelves.emulators.xbox.items.some(i => i.title === 'Odd One')`) && !fs.existsSync(X('F/Emulators/Odd One')));
+
+  }
   w.setSize(1020, 640); await sleep(300); await shot('6-small');
+  for (const t of ['games', 'emulators', 'homebrew']) { await js(`$('tab-${t}').click()`); await shot('26-small-' + t); check(t + ' buttons fit at the smallest size', await js(`[...document.querySelectorAll('#${t} .tools button, #${t} .placebar > *')].every(b => b.getBoundingClientRect().right <= b.closest('.pane').getBoundingClientRect().right)`)); }
   await js(`$('tab-saves').click()`); await shot('8-saves-small'); await js(`$('tab-music').click()`); await shot('11-music-small');
   check('music buttons fit at the smallest size', await js(`[...document.querySelectorAll('#music .tools button')].every(b => b.getBoundingClientRect().right <= b.closest('.pane').getBoundingClientRect().right)`)); await js(`$('tab-saves').click()`);
   check('save buttons fit at the smallest size', await js(`[...document.querySelectorAll('#saves .tools button')].every(b => b.getBoundingClientRect().right <= b.closest('.pane').getBoundingClientRect().right)`));

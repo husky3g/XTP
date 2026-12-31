@@ -17,6 +17,8 @@ const createMusic = require('./music-service');
 const createSync = require('./music-sync');
 const { Audio } = require('./audio');
 const update = require('./update');
+const backup = require('./backup');
+const createLibrary = require('./library');
 
 let win = null, browse = null, transfer = null, login = null, single = false, scanning = null, settings = null, apps = null;
 const games = new Map();
@@ -25,7 +27,7 @@ const send = (ch, v) => { if (win && !win.isDestroyed()) win.webContents.send(ch
 const log = (kind, text) => send('log', { kind, text, time: Date.now() });
 
 // ---- settings ----
-const DEFAULTS = { gameDir: 'Games', appDir: 'Apps', drive: 'E', localDir: '', savesDir: '', musicDir: '', updateCheck: true, seenVersion: '', sites: [] };
+const DEFAULTS = { gameDir: 'Games', homebrewDir: 'Homebrew', emulatorDir: 'Emulators', drive: 'E', localDir: '', savesDir: '', musicDir: '', backupDir: '', gamesDir: '', emulatorsDir: '', homebrewPcDir: '', romDirs: {}, gamesPlace: '', emulatorsPlace: '', homebrewPlace: '', updateCheck: true, seenVersion: '', sites: [] };
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function loadSettings() {
   try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; }
@@ -111,9 +113,15 @@ const sync = createSync({
   freeSpace: () => freeSpace(browse?.banner || '').E ?? null
 });
 
+const LIB = { games: 'gamesDir', emulators: 'emulatorsDir', homebrew: 'homebrewPcDir' }, libDir = kind => settings[LIB[kind]];
+const library = createLibrary({ remote, host: () => login?.host, queue, send, log, dir: libDir, tmpRoot, toImage: saves.toImage });
+const inLibrary = p => { const f = path.resolve(p); if (!Object.keys(LIB).some(k => libDir(k) && f.toLowerCase().startsWith(path.resolve(libDir(k)).toLowerCase() + path.sep))) throw new Error('That is not in a folder you chose for XTP'); return f; };
+const dragOut = files => { if (files.length) win.webContents.startDrag({ file: files[0], files, icon: nativeImage.createFromPath(path.join(__dirname, '..', 'ui', 'icon.png')).resize({ width: 48 }) }); };
+
 // ---- handlers ----
 const exe = process.env.XTP_EXE || '', marker = process.env.XTP_UPDATE || ''; // set by the launcher; empty when run from source
-let release = null, updating = false;
+let release = null, updating = false, disc = null;
+const backups = (...states) => queue.jobs.filter(j => j.type === 'backup' && states.includes(j.state));
 const handlers = {
   init: () => ({
     updated: justUpdated(), updateFailed: process.argv.includes('--update-failed'),
@@ -121,7 +129,7 @@ const handlers = {
     home: settings.localDir && fs.existsSync(settings.localDir) ? settings.localDir : os.homedir()
   }),
   settings: patch => {
-    for (const k of ['gameDir', 'appDir', 'drive', 'localDir']) if (typeof patch[k] === 'string') settings[k] = patch[k].slice(0, 300);
+    for (const k of ['gameDir', 'homebrewDir', 'emulatorDir', 'drive', 'localDir', 'gamesPlace', 'emulatorsPlace', 'homebrewPlace']) if (typeof patch[k] === 'string') settings[k] = patch[k].slice(0, 300);
     if (typeof patch.updateCheck === 'boolean') settings.updateCheck = patch.updateCheck;
     saveSettings(); return publicSettings();
   },
@@ -173,6 +181,7 @@ const handlers = {
     if (dir === '/') throw new Error('Drives cannot be renamed');
     await (await remote()).rename(dir, from, cleanName(to));
   },
+  donate: () => shell.openExternal('https://www.paypal.com/donate/?hosted_button_id=C8MKC6UF4QZE2'),
   remoteRemove: async (dir, items) => {
     if (dir === '/') throw new Error('Drives cannot be deleted');
     const c = await remote();
@@ -247,7 +256,62 @@ const handlers = {
     queue.add({ type: 'game', name: g.title, target: join(remoteDir, cleanName(folder || g.folder)), files: g.files, dirs: g.dirs });
   },
 
+  // Backing up a disc: look at it, then ask where to save it.
+  discRead: async () => {
+    needLogin(); disc = null;
+    if (backups('queued', 'active').some(j => j.disc)) throw new Error('A disc is already being backed up. Wait for it to finish.');
+    disc = await backup.readDisc(await remote());
+    return { title: disc.title, titleId: disc.titleId, count: disc.files.length, size: disc.image.size, done: backups('done').some(j => j.disc === disc.id) };
+  },
+  discSave: async () => {
+    if (!disc) throw new Error('Read the disc first');
+    const d = disc, dir = settings.backupDir && fs.existsSync(settings.backupDir) ? settings.backupDir : settings.gamesDir && fs.existsSync(settings.gamesDir) ? settings.gamesDir : app.getPath('documents');
+    const r = await dialog.showSaveDialog(win, {
+      title: `Save the backup of ${d.title || 'this disc'}`, buttonLabel: 'Back up', defaultPath: backup.suggest(dir, d.title, safeRel),
+      filters: [{ name: 'Xbox disc image', extensions: ['iso'] }, { name: 'Xbox disc image', extensions: ['xiso'] }]
+    });
+    if (r.canceled || !r.filePath) return null;
+    needLogin();
+    const same = j => j.target.toLowerCase() === r.filePath.toLowerCase();
+    if (backups('queued', 'active').some(same)) throw new Error('That backup is already running');
+    backups('failed', 'cancelled').filter(same).forEach(j => queue.drop(j.id)); // this one replaces it
+    settings.backupDir = path.dirname(r.filePath); saveSettings();
+    disc = null; return queue.add(backup.backupJob(d, r.filePath));
+  },
+
   folders: async () => findFolders(await remote()),
+
+  libraryLoad: (side, kind, where, quiet) => library.load(side === 'xbox' ? 'xbox' : 'local', kind, where, quiet),
+  libraryInspect: (kind, paths) => library.inspect(kind, paths),
+  libraryTaken: (where, items) => library.taken(where, items),
+  libraryToXbox: (kind, items, where) => { needLogin(); return library.toConsole(kind, items, where); },
+  libraryImport: (kind, items) => library.importLocal(kind, items),
+  // Copies a game to the PC as an ordinary folder, or builds a disc image from it on the way.
+  libraryToPc: async (kind, items, as) => {
+    const to = libDir(kind); if (!to) throw new Error('Choose a folder on this PC first');
+    await fsp.mkdir(to, { recursive: true });
+    for (const i of items) {
+      if (as === 'iso' && i.type === 'folder') queue.add(backup.backupJob(await backup.readDisc(await remote(), i.path), backup.suggest(to, i.name, safeRel)));
+      else await handlers.download(i.dir, [{ name: i.name, dir: i.type === 'folder', size: i.size }], to);
+    }
+  },
+  libraryChoose: async kind => {
+    const r = await dialog.showOpenDialog(win, { title: { games: 'Choose the folder with your games', emulators: 'Choose the folder with your emulators', homebrew: 'Choose the folder for your homebrew' }[kind], defaultPath: libDir(kind) || app.getPath('documents'), properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return '';
+    if (!LIB[kind]) throw new Error('Unknown library');
+    settings[LIB[kind]] = r.filePaths[0]; saveSettings(); return r.filePaths[0];
+  },
+  libraryOpen: async kind => { const d = libDir(kind); if (!d) throw new Error('Choose a folder first'); const err = await shell.openPath(d); if (err) throw new Error(err); },
+  libraryShow: p => shell.showItemInFolder(inLibrary(p)),
+  libraryTrash: async paths => { for (const p of paths.map(inLibrary)) await shell.trashItem(p); },
+  libraryDrag: paths => dragOut(paths.map(inLibrary)),
+  romFolders: async emu => ({ folders: await createLibrary.romFolders(await remote(), emu), chosen: settings.romDirs[`${login?.host}${emu}`] || '' }),
+  romChoose: (emu, dir) => { settings.romDirs[`${login?.host}${emu}`] = String(dir).slice(0, 300); saveSettings(); },
+  romPick: async () => { const r = await dialog.showOpenDialog(win, { title: 'Choose ROMs to add', properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : r.filePaths; },
+  romsToPc: async (dir, items) => {
+    const r = await dialog.showOpenDialog(win, { title: 'Choose where to save these ROMs', defaultPath: settings.localDir || undefined, properties: ['openDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return; await handlers.download(dir, items, r.filePaths[0]);
+  },
 
   queueCancel: id => queue.cancel(id),
   queueRetry: id => queue.retry(id),
@@ -297,6 +361,12 @@ const handlers = {
 
   storeApps: async refresh => { if (!apps || refresh) apps = await store.listApps(); return apps; },
   storeVersions: id => store.getVersions(id),
+  // Keeps an unpacked copy in the PC folder, ready to send to any Xbox.
+  storeSave: async (name, version, kind) => {
+    const to = libDir(kind); if (!to) throw new Error('Choose a folder on this PC first');
+    const tmp = path.join(tmpRoot, Date.now() + Math.random().toString(36).slice(2, 6));
+    queue.add({ type: 'copy', name: `${name} ${version.version || ''}`.trim(), target: path.join(to, safeRel(cleanName(version.folder || name))), prepare: store.prepareInstall(version, tmp), cleanup: () => fs.rm(tmp, { recursive: true, force: true }, () => {}) });
+  },
   storeInstall: async (name, version, remoteDir) => {
     needLogin();
     const tmp = path.join(tmpRoot, Date.now() + Math.random().toString(36).slice(2, 6));
@@ -362,5 +432,5 @@ function createWindow() {
 
 app.whenReady().then(() => { loadSettings(); createWindow(); tidyTemp(); if (exe) update.clean(exe, process.argv.includes('--update-failed')); });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => { saves.close(); sync.close(); music.close(); disconnect(); fs.rmSync(tmpRoot, { recursive: true, force: true }); });
+app.on('will-quit', () => { saves.close(); library.close(); sync.close(); music.close(); disconnect(); backups('active', 'failed').forEach(j => { try { fs.rmSync(j.part, { force: true }); } catch {} }); fs.rmSync(tmpRoot, { recursive: true, force: true }); });
 setInterval(() => { if (browse && !browse.closed) browse.noop().catch(() => {}); }, 45000).unref();

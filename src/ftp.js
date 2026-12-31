@@ -97,7 +97,7 @@ class FtpClient extends EventEmitter {
 
   _fail(err) {
     if (this.closed) return;
-    this.closed = true; this.sock.destroy();
+    this.closed = true; this.sock.destroy(); this.data?.destroy(err); // or a big file would keep arriving after Cancel
     const w = this.waiters; this.waiters = []; w.forEach(x => x.reject(err));
     this.emit('close', err);
   }
@@ -155,6 +155,7 @@ class FtpClient extends EventEmitter {
     if (!m) throw new FtpError('Could not read the passive port');
     // Always use the control host: consoles often advertise a wrong address.
     const s = net.connect({ host: this.opts.host, port: +m[5] * 256 + +m[6] });
+    this.data = s;
     s.setTimeout(60000, () => s.destroy(new FtpError('Transfer stalled')));
     await new Promise((res, rej) => {
       const t = setTimeout(() => s.destroy(new FtpError('Data connection timed out')), this.opts.timeout);
@@ -278,21 +279,21 @@ class FtpClient extends EventEmitter {
   }
 
   // Reads a small file into memory.
-  read(path, quiet) {
+  read(path, quiet, max = 8 << 20) {
     return this._hush(quiet, async () => {
       const cut = path.lastIndexOf('/'), parts = []; let n = 0;
       await this._ok(`CWD ${path.slice(0, cut) || '/'}`);
       const { s, done } = await this._begin(`RETR ${path.slice(cut + 1)}`);
-      for await (const c of s) { parts.push(c); if ((n += c.length) > 8 << 20) throw this._abort(new FtpError('File too large')); }
+      for await (const c of s) { parts.push(c); if ((n += c.length) > max) throw this._abort(new FtpError('File too large')); }
       await this._finish(done);
       return Buffer.concat(parts);
     });
   }
 
-  async walk(path) {
+  async walk(path, quiet) {
     const files = [], dirs = [''];
     for (let i = 0; i < dirs.length; i++) {
-      for (const e of await this.list(dirs[i] ? join(path, dirs[i]) : path)) {
+      for (const e of await this.list(dirs[i] ? join(path, dirs[i]) : path, quiet)) {
         const rel = dirs[i] ? `${dirs[i]}/${e.name}` : e.name;
         if (e.dir) dirs.push(rel); else files.push({ rel, size: e.size });
       }

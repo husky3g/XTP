@@ -25,14 +25,15 @@
   <progress id="scanbar" max="1" value="0" hidden></progress>
   <ul id="consoles"></ul>
   <p id="scanmsg" class="hint"></p>
-  <button id="sendgame" class="wide">Send game to Xbox</button>
-  <p class="hint">Use your own disc dumps: an .iso, an .xiso or an extracted folder.</p>
-  <div id="about"><span id="version" class="hint"></span><button id="update" class="link">Check for updates</button></div>
+  <div id="about"><span id="version" class="hint"></span><button id="donate" class="link" title="Support XTP with a donation. Opens PayPal in your browser.">Donate</button><button id="update" class="link">Check for updates</button></div>
 </aside>
 
 <main>
   <nav role="tablist">
     <button role="tab" id="tab-files" aria-selected="true" aria-controls="files">Files</button>
+    <button role="tab" id="tab-games" aria-selected="false" aria-controls="games">Games</button>
+    <button role="tab" id="tab-emulators" aria-selected="false" aria-controls="emulators">Emulators</button>
+    <button role="tab" id="tab-homebrew" aria-selected="false" aria-controls="homebrew">Homebrew</button>
     <button role="tab" id="tab-saves" aria-selected="false" aria-controls="saves">Saves</button>
     <button role="tab" id="tab-music" aria-selected="false" aria-controls="music">Music</button>
     <button role="tab" id="tab-store" aria-selected="false" aria-controls="store">Homebrew store</button>
@@ -41,6 +42,25 @@
   <section id="files" role="tabpanel" aria-labelledby="tab-files">
     <div class="pane" id="local"></div>
     <div class="pane" id="remote"></div>
+  </section>
+
+  <section id="games" role="tabpanel" aria-labelledby="tab-games" hidden>
+    <div class="pane" id="games-xbox"></div>
+    <div class="pane" id="games-pc"></div>
+    <p class="hint note">Drag games across to copy them, or right-click for more choices. Use dumps of discs you own: an .iso, an .xiso or an extracted folder.</p>
+  </section>
+
+  <section id="emulators" role="tabpanel" aria-labelledby="tab-emulators" hidden>
+    <div class="pane" id="emulators-xbox"></div>
+    <div class="pane" id="roms"></div>
+    <div class="pane" id="emulators-pc"></div>
+    <p class="hint note">Choose an emulator on the Xbox to see its ROMs. Drop ROMs on the middle panel, and emulator folders or zips on the Xbox side.</p>
+  </section>
+
+  <section id="homebrew" role="tabpanel" aria-labelledby="tab-homebrew" hidden>
+    <div class="pane" id="homebrew-xbox"></div>
+    <div class="pane" id="homebrew-pc"></div>
+    <p class="hint note">Drag apps across to copy them, or right-click for more choices. "Save to PC" in the Homebrew store adds apps to the PC side.</p>
   </section>
 
   <section id="saves" role="tabpanel" aria-labelledby="tab-saves" hidden>
@@ -83,6 +103,8 @@
 <script src="app.js"></script>
 <script src="saves.js"></script>
 <script src="music.js"></script>
+<script src="library.js"></script>
 <script src="update.js"></script>
+<script src="backup.js"></script>
 </body>
 </html>

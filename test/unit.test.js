@@ -179,8 +179,8 @@ test('games folders are found on every data drive', async () => {
   ['E/Applications', 'E/UDATA/x', 'E/Pictures/cats', 'F/Racing/Demo', 'C/Games'].forEach(mk);
   fs.writeFileSync(path.join(srv.root, 'F/Racing/Demo/default.xbe'), 'x');
   const c = await client(srv), r = await findFolders(c);
-  assert.deepEqual(r.map(f => [f.path, f.kind, f.exists]), [['/E/Applications', 'apps', true], ['/E/Games', 'games', false], ['/F/Racing', 'other', true], ['/F/Games', 'games', false]]);
-  assert.equal(Math.round(r[0].free / 2 ** 20), 3850); assert.equal(r[2].free, null);
+  assert.deepEqual(r.filter(f => f.exists || f.kind === 'games').map(f => [f.path, f.kind, f.exists]), [['/E/Applications', 'apps', true], ['/E/Games', 'games', false], ['/F/Racing', 'other', true], ['/F/Games', 'games', false]]);
+  assert.equal(Math.round(r[0].free / 2 ** 20), 3850); assert.equal(r.find(f => f.path === '/F/Racing').free, null);
   c.close(); srv.close();
 });
 

@@ -3,6 +3,8 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const { Transform } = require('stream');
+const { pipeline } = require('stream/promises');
 const { join } = require('./ftp');
 
 const LIVE = ['queued', 'active'];
@@ -48,6 +50,13 @@ class Queue extends EventEmitter {
     j.state = 'queued'; j.error = ''; this._changed(true); this._run();
   }
 
+  // Takes a finished or failed job off the list.
+  drop(id) {
+    const j = this.jobs.find(x => x.id === id);
+    if (!j || LIVE.includes(j.state)) return;
+    this.jobs = this.jobs.filter(x => x !== j); j.cleanup?.(); this._changed(true);
+  }
+
   clear() {
     this.jobs = this.jobs.filter(j => {
       if (LIVE.includes(j.state)) return true;
@@ -68,6 +77,7 @@ class Queue extends EventEmitter {
       } catch (e) {
         j.state = j.abort.signal.aborted ? 'cancelled' : 'failed';
         j.error = j.state === 'failed' ? e.message : '';
+        if (j.state === 'cancelled' && j.discard) { await j.discard(); j.index = 0; } // a part-made disc image can be several GB
       }
       j.speed = 0; j.phase = ''; this._changed(true); this.emit('finished', j);
     }
@@ -99,8 +109,9 @@ class Queue extends EventEmitter {
       check();
       j.files = r.files; j.dirs = r.dirs || []; this._measure(j);
     }
-    const up = j.type !== 'download';
-    j.phase = up ? 'Sending' : 'Receiving';
+    const up = !['download', 'backup', 'copy'].includes(j.type);
+    if (j.begin) { j.phase = 'Checking'; this._changed(true); await j.begin(await this.getClient(), j); check(); }
+    j.phase = up ? 'Sending' : j.type === 'copy' ? 'Copying' : 'Receiving';
     j.done = j.files.slice(0, j.index).reduce((n, f) => n + f.size, 0);
     this._changed(true);
     for (const d of j.dirs) {
@@ -131,8 +142,23 @@ class Queue extends EventEmitter {
     await c.upload(f.open, join(j.target, f.rel), { size: f.size, signal, onBytes: this._meter(j) });
   }
 
+  // From one place on this PC to another.
+  async _copy(j, f, signal) {
+    const dest = path.join(j.target, f.rel), part = dest + '.xtp-part', meter = this._meter(j);
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    try { await pipeline(f.open(), new Transform({ transform(c, _e, cb) { meter(c.length); cb(null, c); } }), fs.createWriteStream(part), { signal }); await fsp.rename(part, dest); }
+    catch (e) { await fsp.rm(part, { force: true }).catch(() => {}); throw e; }
+  }
+
   async _down(j, f, signal) {
+    if (f.open) return this._copy(j, f, signal);
     const c = await this.getClient();
+    if (j.part) { // a disc image: this file has its own place in it
+      let n = 0; const count = this._meter(j);
+      await c.download(f.remote, () => fs.createWriteStream(j.part, { flags: 'r+', start: f.offset }), { signal, onBytes: x => { n += x; count(x); } });
+      if (n !== f.size) throw new Error(`Incomplete: got ${n} of ${f.size} bytes`);
+      return;
+    }
     const dest = path.join(j.target, f.rel), part = dest + '.xtp-part';
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     let got = 0; const meter = this._meter(j);

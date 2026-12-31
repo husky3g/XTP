@@ -1,13 +1,14 @@
 'use strict';
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const CALLS = ['init', 'settings', 'scan', 'connect', 'disconnect', 'remoteList', 'remoteMkdir', 'remoteRename', 'remoteRemove',
+const CALLS = ['init', 'donate', 'settings', 'scan', 'connect', 'disconnect', 'remoteList', 'remoteMkdir', 'remoteRename', 'remoteRemove',
   'localList', 'localMkdir', 'localOpen', 'upload', 'download', 'pickGame', 'inspectGame', 'sendGame', 'folders',
-  'queueCancel', 'queueRetry', 'queueClear', 'storeApps', 'storeVersions', 'storeInstall',
+  'queueCancel', 'queueRetry', 'queueClear', 'storeApps', 'storeVersions', 'storeInstall', 'storeSave',
   'savesLoad', 'savesToPc', 'savesToXbox', 'savesInspect', 'savesImport', 'savesRemove', 'savesPath', 'savesShow', 'savesDrag', 'savesOpenFolder',
   'musicLoad', 'musicToXbox', 'musicToPc', 'musicBetter', 'musicInspect', 'musicImport', 'musicRemove', 'musicRename', 'musicShow', 'musicDrag', 'musicOpenFolder',
-  'musicSync', 'musicSyncPreview', 'musicSyncSet', 'musicSyncNow', 'musicChoose', 'updateCheck', 'updateInstall'];
-const EVENTS = ['log', 'queue', 'finished', 'scan', 'saves', 'music', 'musicsync', 'musicskip', 'dropfail', 'update'];
+  'musicSync', 'musicSyncPreview', 'musicSyncSet', 'musicSyncNow', 'musicChoose', 'updateCheck', 'updateInstall', 'discRead', 'discSave',
+  'libraryLoad', 'libraryInspect', 'libraryTaken', 'libraryToXbox', 'libraryToPc', 'libraryImport', 'libraryChoose', 'libraryOpen', 'libraryShow', 'libraryTrash', 'libraryDrag', 'romFolders', 'romChoose', 'romPick', 'romsToPc'];
+const EVENTS = ['log', 'queue', 'finished', 'scan', 'saves', 'music', 'musicsync', 'musicskip', 'dropfail', 'update', 'library'];
 
 const api = {};
 for (const c of CALLS) api[c] = async (...a) => {

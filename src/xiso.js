@@ -76,19 +76,38 @@ function rangeStream(file, offset, size) {
   return fs.createReadStream(file, { start: offset, end: offset + size - 1, highWaterMark: 256 * 1024 });
 }
 
-// Reads the title name and ID from an XBE's certificate.
+// Reads the title name and ID from an XBE's certificate. read(at, length) gives its bytes.
+async function xbeInfo(read) {
+  const h = await read(0, 0x178);
+  if (h.length < 0x178 || h.toString('latin1', 0, 4) !== 'XBEH') return null;
+  const cert = h.readUInt32LE(0x118) - h.readUInt32LE(0x104);
+  if (cert < 0 || cert > 1 << 20) return null;
+  const c = await read(cert, 0x5C);
+  if (c.length < 0x5C) return null;
+  const title = c.toString('utf16le', 0x0C, 0x5C).split('\0')[0].trim();
+  return { title, titleId: c.readUInt32LE(8).toString(16).toUpperCase().padStart(8, '0') };
+}
+// The game's own picture, which most XBEs carry in a section called $$XTIMAGE.
+async function xbeArt(read) {
+  const h = await read(0, 0x178);
+  if (h.length < 0x178 || h.toString('latin1', 0, 4) !== 'XBEH') return null;
+  const base = h.readUInt32LE(0x104), n = h.readUInt32LE(0x11C), at = h.readUInt32LE(0x120) - base;
+  if (n > 200 || at < 0 || at > 1 << 20) return null;
+  const t = await read(at, n * 0x38);
+  for (let i = 0; (i + 1) * 0x38 <= t.length; i++) {
+    const name = t.readUInt32LE(i * 0x38 + 0x14) - base, size = t.readUInt32LE(i * 0x38 + 0x10);
+    if (name < 0 || name > 1 << 20 || size > 1 << 20) continue;
+    if ((await read(name, 10)).toString('latin1') === '$$XTIMAGE\0') return read(t.readUInt32LE(i * 0x38 + 0xC), size);
+  }
+  return null;
+}
+async function readXbeArt(file, offset = 0) {
+  const fh = await fsp.open(file, 'r');
+  try { return await xbeArt((at, n) => readAt(fh, offset + at, n)); } finally { await fh.close(); }
+}
 async function readXbe(file, offset = 0) {
   const fh = await fsp.open(file, 'r');
-  try {
-    const h = await readAt(fh, offset, 0x178);
-    if (h.length < 0x178 || h.toString('latin1', 0, 4) !== 'XBEH') return null;
-    const cert = h.readUInt32LE(0x118) - h.readUInt32LE(0x104);
-    if (cert < 0 || cert > 1 << 20) return null;
-    const c = await readAt(fh, offset + cert, 0x5C);
-    if (c.length < 0x5C) return null;
-    const title = c.toString('utf16le', 0x0C, 0x5C).split('\0')[0].trim();
-    return { title, titleId: c.readUInt32LE(8).toString(16).toUpperCase().padStart(8, '0') };
-  } finally { await fh.close(); }
+  try { return await xbeInfo((at, n) => readAt(fh, offset + at, n)); } finally { await fh.close(); }
 }
 
-module.exports = { openXiso, rangeStream, readXbe, SECTOR, MAGIC };
+module.exports = { openXiso, rangeStream, readXbe, readXbeArt, xbeInfo, SECTOR, MAGIC };
